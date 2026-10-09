@@ -29,23 +29,44 @@ jobs:
       # fetch latest Ghidra tag (official NSA repo)
       - name: Fetch Latest Ghidra
         id: nsa
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          RAW_TAG=$(curl -s https://api.github.com/repos/NationalSecurityAgency/ghidra/releases/latest | jq -r '.tag_name // empty')
+          RAW_TAG=$(curl -s \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            -H "X-GitHub-Api-Version: 2022-11-28" \
+            https://api.github.com/repos/NationalSecurityAgency/ghidra/releases/latest \
+            | jq -r '.tag_name // empty')
+
           if [ -z "$RAW_TAG" ]; then
             echo "ERROR: unable to fetch latest Ghidra tag from NSA repo"
+            curl -s -H "Authorization: Bearer $GH_TOKEN" \
+              https://api.github.com/repos/NationalSecurityAgency/ghidra/releases/latest | head -c 800
             exit 1
           fi
+
           # normalize to the same format used for our own release tags (e.g. Ghidra_12.1.2_build -> 12.1.2)
           VERSION=$(echo "$RAW_TAG" | sed 's/Ghidra_//;s/_build//')
           echo "tag=$VERSION" >> $GITHUB_OUTPUT
+          echo "Fetched NSA tag: $RAW_TAG → version $VERSION"
 
       # fetch latest UNOFFICIAL Ghidra deb package tag
       - name: Fetch Latest UnoDebGhidra
         id: unodeb
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          TAG=$(curl -s "https://api.github.com/repos/${{ github.repository }}/releases/latest" | jq -r '.tag_name // empty')
+          TAG=$(curl -s \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            -H "X-GitHub-Api-Version: 2022-11-28" \
+            "https://api.github.com/repos/${{ github.repository }}/releases/latest" \
+            | jq -r '.tag_name // empty')
+
           VERSION=$(echo "$TAG" | sed 's/^v//')
           echo "tag=$VERSION" >> $GITHUB_OUTPUT
+          echo "Fetched UnoDeb tag: ${TAG:-none} → version ${VERSION:-none}"
 
       # compare versions and trigger
       - name: Compare Versions and Trigger
@@ -93,16 +114,31 @@ jobs:
 
       - name: Fetch Latest Ghidra Release Data
         id: ghidra_api
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          JSON=$(curl -s https://api.github.com/repos/NationalSecurityAgency/ghidra/releases/latest)
+          JSON=$(curl -s \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            -H "X-GitHub-Api-Version: 2022-11-28" \
+            https://api.github.com/repos/NationalSecurityAgency/ghidra/releases/latest)
+
           DOWNLOAD_URL=$(echo "$JSON" | jq -r '.assets[] | select(.name | endswith(".zip")) | .browser_download_url')
-          VERSION_TAG=$(echo "$JSON" | jq -r '.tag_name' | sed 's/Ghidra_//;s/_build//')
+          VERSION_TAG=$(echo "$JSON" | jq -r '.tag_name // empty' | sed 's/Ghidra_//;s/_build//')
+
+          if [ -z "$VERSION_TAG" ] || [ -z "$DOWNLOAD_URL" ]; then
+            echo "ERROR: failed to parse Ghidra release data"
+            echo "$JSON" | head -c 800
+            exit 1
+          fi
 
           echo "url=$DOWNLOAD_URL" >> $GITHUB_OUTPUT
           echo "version=$VERSION_TAG" >> $GITHUB_OUTPUT
 
           echo "UPSTREAM_VERSION=$VERSION_TAG" >> $GITHUB_ENV
           echo "DEB_VERSION=${VERSION_TAG}-1" >> $GITHUB_ENV
+
+          echo "Ghidra $VERSION_TAG → $DOWNLOAD_URL"
 
       - name: Download Ghidra
         run: wget "${{ steps.ghidra_api.outputs.url }}" -O ghidra.zip
@@ -119,7 +155,7 @@ jobs:
           # 2. cp packaging files (with debian/)
           rsync -a --exclude='.git' --exclude='build_env' --exclude='ghidra.zip' ./ "$STRUCTURE_DIR/"
 
-          # 3. exract Ghidra in opt/ghidra/
+          # 3. extract Ghidra in opt/ghidra/
           mkdir -p "$STRUCTURE_DIR/opt/ghidra"
           unzip -q ghidra.zip -d temp_ghidra
           GHIDRA_INNER=$(find temp_ghidra -mindepth 1 -maxdepth 1 -type d | head -1)
@@ -137,7 +173,7 @@ jobs:
 
             * Automated build for Ghidra ${VERSION}.
 
-           -- Roberto Chichiarelli <roberto.chichiarelli@gmail.com>  $(date -R)
+           -- Roberto Chichiarelli <roberto.chichiarelli@gmail.com> $(date -R)
           EOF
 
           # 5. generate tarball
